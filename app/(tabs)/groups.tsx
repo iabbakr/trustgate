@@ -9,15 +9,26 @@ import {
   Alert,
   ActivityIndicator,
   RefreshControl,
-  Image,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Feather } from "@expo/vector-icons";
-import { useAuthStore } from "@/store/useAuthStore";
-import { getAvailableGroups, joinGroup, leaveGroup, Group } from "@/services/groupService";
+import api from "@/lib/api";
 import { useColors } from "@/hooks/useColors";
-import colors from "@/constants/colors";
+
+type Group = {
+  id: string;
+  name: string;
+  description: string;
+  scope: "all" | "state" | "city" | "area";
+  targetState?: string;
+  targetCity?: string;
+  targetArea?: string;
+  memberCount: number;
+  members: string[];
+  createdBy: string;
+  createdAt: number;
+};
 
 const SCOPE_LABELS: Record<string, string> = {
   all: "All Nigeria",
@@ -36,22 +47,27 @@ const SCOPE_COLORS: Record<string, { bg: string; text: string }> = {
 export default function GroupsScreen() {
   const c = useColors();
   const insets = useSafeAreaInsets();
-  const { profile } = useAuthStore();
   const [groups, setGroups] = useState<Group[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [joinLoading, setJoinLoading] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
   const loadGroups = async () => {
-    if (!profile) return;
     try {
-      const data = await getAvailableGroups(profile);
-      setGroups(data);
-    } catch { }
+      const [groupsRes, meRes] = await Promise.all([
+        api.groups.list(),
+        api.auth.me(),
+      ]);
+      setGroups(groupsRes.data || []);
+      setCurrentUserId(meRes.data?.uid || null);
+    } catch (err: any) {
+      console.error("Failed to load groups:", err.message);
+    }
     setLoading(false);
   };
 
-  useEffect(() => { loadGroups(); }, [profile]);
+  useEffect(() => { loadGroups(); }, []);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -60,8 +76,8 @@ export default function GroupsScreen() {
   };
 
   const handleJoin = async (group: Group) => {
-    if (!profile) return;
-    const isJoined = group.members.includes(profile.uid);
+    if (!currentUserId) return;
+    const isJoined = group.members?.includes(currentUserId);
     setJoinLoading(group.id);
     try {
       if (isJoined) {
@@ -71,18 +87,18 @@ export default function GroupsScreen() {
             text: "Leave",
             style: "destructive",
             onPress: async () => {
-              await leaveGroup(group.id, profile.uid);
+              await api.groups.leave(group.id);
               await loadGroups();
             },
           },
         ]);
       } else {
-        await joinGroup(group.id, profile.uid);
+        await api.groups.join(group.id);
         await loadGroups();
         Alert.alert("Joined!", `Welcome to ${group.name}`);
       }
-    } catch (err) {
-      Alert.alert("Error", "Could not update group membership.");
+    } catch (err: any) {
+      Alert.alert("Error", err.message || "Could not update group membership.");
     }
     setJoinLoading(null);
   };
@@ -121,7 +137,7 @@ export default function GroupsScreen() {
           </View>
         }
         renderItem={({ item }) => {
-          const isJoined = profile ? item.members.includes(profile.uid) : false;
+          const isJoined = currentUserId ? item.members?.includes(currentUserId) : false;
           const sc = SCOPE_COLORS[item.scope] ?? SCOPE_COLORS.all;
           return (
             <TouchableOpacity
@@ -139,28 +155,23 @@ export default function GroupsScreen() {
                     <Text style={[styles.scopeText, { color: sc.text }]}>{SCOPE_LABELS[item.scope]}</Text>
                   </View>
                 </View>
-                {isJoined ? (
+                {isJoined && (
                   <View style={[styles.joinedBadge, { backgroundColor: "#dcfce7" }]}>
                     <Feather name="check" size={14} color="#16a34a" />
                     <Text style={[styles.joinedText, { color: "#16a34a" }]}>Joined</Text>
                   </View>
-                ) : null}
+                )}
               </View>
-              <Text style={[styles.groupDesc, { color: c.mutedForeground }]} numberOfLines={2}>{item.description}</Text>
+
+              <Text style={[styles.groupDesc, { color: c.mutedForeground }]} numberOfLines={2}>
+                {item.description}
+              </Text>
 
               <View style={styles.groupMeta}>
                 <View style={styles.metaItem}>
                   <Feather name="users" size={14} color={c.mutedForeground} />
-                  <Text style={[styles.metaText, { color: c.mutedForeground }]}>{item.memberCount} members</Text>
+                  <Text style={[styles.metaText, { color: c.mutedForeground }]}>{item.memberCount || 0} members</Text>
                 </View>
-                {item.scope !== "all" && (
-                  <View style={styles.metaItem}>
-                    <Feather name="map-pin" size={14} color={c.mutedForeground} />
-                    <Text style={[styles.metaText, { color: c.mutedForeground }]}>
-                      {[item.targetArea, item.targetCity, item.targetState].filter(Boolean).join(", ")}
-                    </Text>
-                  </View>
-                )}
               </View>
 
               <View style={styles.groupActions}>

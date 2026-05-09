@@ -31,6 +31,7 @@ function NativeTabLayout() {
         <Icon sf={{ default: "person.circle", selected: "person.circle.fill" }} />
         <Label>Profile</Label>
       </NativeTabs.Trigger>
+      {/* assign-phone: routable but no tab trigger — navigated to programmatically */}
     </NativeTabs>
   );
 }
@@ -127,6 +128,20 @@ function ClassicTabLayout() {
               <Feather name="user" size={22} color={color} />
             ),
         }}
+      />
+
+      {/*
+       * ── Hidden screens inside (tabs) folder ─────────────────────────────
+       * These are routable via router.push("/(tabs)/assign-phone") but
+       * they don't appear as tab bar icons (href: null suppresses them).
+       */}
+      <Tabs.Screen
+        name="assign-phone"
+        options={{ href: null }}
+      />
+      <Tabs.Screen
+        name="transactions"
+        options={{ href: null }}
       />
     </Tabs>
   );

@@ -7,13 +7,12 @@ import {
   TouchableOpacity,
   Alert,
   Platform,
-  ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
-import { checkDeviceByIMEI, checkDeviceBySerial, DeviceRecord } from "@/services/deviceService";
+import api from "@/lib/api";
 import { useColors } from "@/hooks/useColors";
 import colors from "@/constants/colors";
 
@@ -34,7 +33,8 @@ export default function CheckerScreen() {
   const [checkType, setCheckType] = useState<CheckType>("imei");
   const [value, setValue] = useState("");
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<DeviceRecord | null | "clean">(null);
+  const [result, setResult] = useState<any | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [searched, setSearched] = useState(false);
 
@@ -61,22 +61,24 @@ export default function CheckerScreen() {
     setResult(null);
     setSearched(false);
     try {
-      let found: DeviceRecord | null;
-      if (checkType === "imei") {
-        found = await checkDeviceByIMEI(value.replace(/\s|-/g, ""));
-      } else {
-        found = await checkDeviceBySerial(value.trim());
-      }
-      setResult(found ?? "clean");
+      const params = checkType === "imei"
+        ? { imei: value.replace(/\s|-/g, "") }
+        : { serialNumber: value.trim() };
+
+      const res = await api.devices.check(params);
+      setResult(res.data);
+      setStatus(res.status);
       setSearched(true);
-    } catch (err) {
-      Alert.alert("Error", "Failed to check device. Please try again.");
+    } catch (err: any) {
+      Alert.alert("Error", err.message || "Failed to check device. Please try again.");
     } finally {
       setLoading(false);
     }
   };
 
   const topPad = insets.top + (Platform.OS === "web" ? 67 : 0);
+  const isClean = searched && status === "clean";
+  const isFlagged = searched && result && status !== "clean";
 
   return (
     <View style={[styles.container, { backgroundColor: c.background }]}>
@@ -97,7 +99,7 @@ export default function CheckerScreen() {
             {(["imei", "serial"] as CheckType[]).map((t) => (
               <TouchableOpacity
                 key={t}
-                onPress={() => { setCheckType(t); setValue(""); setResult(null); setError(""); setSearched(false); }}
+                onPress={() => { setCheckType(t); setValue(""); setResult(null); setError(""); setSearched(false); setStatus(null); }}
                 style={[
                   styles.tab,
                   { backgroundColor: checkType === t ? c.card : "transparent", borderRadius: colors.radius - 2 },
@@ -128,7 +130,7 @@ export default function CheckerScreen() {
             <Input
               placeholder={checkType === "imei" ? "e.g. 356938035643809" : "e.g. C02XXXXXGCD"}
               value={value}
-              onChangeText={(v) => { setValue(v); setError(""); setResult(null); setSearched(false); }}
+              onChangeText={(v) => { setValue(v); setError(""); setResult(null); setSearched(false); setStatus(null); }}
               keyboardType={checkType === "imei" ? "numeric" : "default"}
               autoCapitalize="characters"
               leftIcon={checkType === "imei" ? "smartphone" : "hash"}
@@ -144,14 +146,14 @@ export default function CheckerScreen() {
             />
           </View>
 
-          {searched && result === "clean" && (
+          {isClean && (
             <View style={[styles.resultCard, { backgroundColor: "#f0fdf4", borderColor: "#16a34a" }]}>
               <View style={[styles.resultIcon, { backgroundColor: "#dcfce7" }]}>
                 <Feather name="check-circle" size={36} color="#16a34a" />
               </View>
               <Text style={[styles.resultTitle, { color: "#14532d" }]}>Device is CLEAN</Text>
               <Text style={[styles.resultBody, { color: "#166534" }]}>
-                This device has not been flagged or reported stolen in our database. It appears to be safe to trade.
+                This device has not been flagged or reported stolen in our database. It appears safe to trade.
               </Text>
               <View style={[styles.disclaimer, { backgroundColor: "#dcfce7" }]}>
                 <Feather name="info" size={14} color="#16a34a" />
@@ -162,39 +164,35 @@ export default function CheckerScreen() {
             </View>
           )}
 
-          {searched && result && result !== "clean" && (
+          {isFlagged && (
             <View style={[styles.resultCard, { backgroundColor: "#fef2f2", borderColor: "#dc2626" }]}>
               <View style={[styles.resultIcon, { backgroundColor: "#fee2e2" }]}>
                 <Feather name="alert-triangle" size={36} color="#dc2626" />
               </View>
               <Text style={[styles.resultTitle, { color: "#7f1d1d" }]}>
-                {(result as DeviceRecord).status === "stolen" ? "STOLEN DEVICE" : "FLAGGED DEVICE"}
+                {result?.status === "stolen" ? "STOLEN DEVICE" : "FLAGGED DEVICE"}
               </Text>
               <Text style={[styles.resultBody, { color: "#991b1b" }]}>
-                This device has been reported as {(result as DeviceRecord).status} in our database. Do NOT purchase this device.
+                This device has been reported as {result?.status} in our database. Do NOT purchase this device.
               </Text>
-
               <View style={[styles.detailsBox, { backgroundColor: "#fee2e2", borderColor: "#fca5a5" }]}>
-                {(result as DeviceRecord).brand && (
+                {result?.brand && (
                   <View style={styles.detailRow}>
                     <Text style={[styles.detailKey, { color: "#7f1d1d" }]}>Device</Text>
-                    <Text style={[styles.detailVal, { color: "#991b1b" }]}>
-                      {(result as DeviceRecord).brand} {(result as DeviceRecord).model}
-                    </Text>
+                    <Text style={[styles.detailVal, { color: "#991b1b" }]}>{result.brand} {result.model}</Text>
                   </View>
                 )}
                 <View style={styles.detailRow}>
                   <Text style={[styles.detailKey, { color: "#7f1d1d" }]}>Reported by</Text>
-                  <Text style={[styles.detailVal, { color: "#991b1b" }]}>{(result as DeviceRecord).reporterName}</Text>
+                  <Text style={[styles.detailVal, { color: "#991b1b" }]}>{result?.reporterName}</Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={[styles.detailKey, { color: "#7f1d1d" }]}>Date</Text>
                   <Text style={[styles.detailVal, { color: "#991b1b" }]}>
-                    {new Date((result as DeviceRecord).reportedAt).toLocaleDateString("en-NG")}
+                    {result?.reportedAt ? new Date(result.reportedAt).toLocaleDateString("en-NG") : "N/A"}
                   </Text>
                 </View>
               </View>
-
               <View style={[styles.disclaimer, { backgroundColor: "#fee2e2" }]}>
                 <Feather name="phone" size={14} color="#dc2626" />
                 <Text style={[styles.disclaimerText, { color: "#991b1b" }]}>

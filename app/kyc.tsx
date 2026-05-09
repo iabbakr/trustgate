@@ -11,19 +11,12 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Feather } from "@expo/vector-icons";
-import {
-  checkBannedNIN,
-  checkBannedBVN,
-  isNINAlreadyUsed,
-  isBVNAlreadyUsed,
-  updateUserProfile,
-} from "@/services/authService";
 import { useAuthStore } from "@/store/useAuthStore";
+import api from "@/lib/api";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { useColors } from "@/hooks/useColors";
-import colors from "@/constants/colors";
 
 function validateNIN(nin: string): boolean {
   return /^\d{11}$/.test(nin.trim());
@@ -37,14 +30,11 @@ export default function KYCScreen() {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const { profile, setProfile } = useAuthStore();
-  const [nin, setNin] = useState(profile?.nin ? "***" + profile.nin.slice(-4) : "");
-  const [bvn, setBvn] = useState(profile?.bvn ? "***" + profile.bvn.slice(-4) : "");
+  const [nin, setNin] = useState("");
+  const [bvn, setBvn] = useState("");
   const [ninError, setNinError] = useState("");
   const [bvnError, setBvnError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [step, setStep] = useState<"form" | "pending">(
-    profile?.kycStatus === "verified" || profile?.kycStatus === "pending" ? "pending" : "form"
-  );
 
   const handleSubmit = async () => {
     let valid = true;
@@ -60,42 +50,25 @@ export default function KYCScreen() {
 
     setLoading(true);
     try {
-      if (!profile) return;
-      const [ninBanned, bvnBanned, ninUsed, bvnUsed] = await Promise.all([
-        checkBannedNIN(nin.trim()),
-        checkBannedBVN(bvn.trim()),
-        isNINAlreadyUsed(nin.trim()),
-        isBVNAlreadyUsed(bvn.trim()),
-      ]);
-
-      if (ninBanned || bvnBanned) {
-        Alert.alert(
-          "Verification Failed",
-          "This identity document has been banned from TrustGate. Contact support for assistance."
-        );
-        return;
+      await api.kyc.submit({ nin: nin.trim(), bvn: bvn.trim() });
+      if (profile) {
+        setProfile({ ...profile, kycStatus: "pending" });
       }
-
-      if (ninUsed) {
-        setNinError("This NIN is already linked to another account");
-        return;
-      }
-
-      if (bvnUsed) {
-        setBvnError("This BVN is already linked to another account");
-        return;
-      }
-
-      await updateUserProfile(profile.uid, {
-        nin: nin.trim(),
-        bvn: bvn.trim(),
-        kycStatus: "pending",
-      });
-
-      setProfile({ ...profile, nin: nin.trim(), bvn: bvn.trim(), kycStatus: "pending" });
-      setStep("pending");
+      Alert.alert(
+        "KYC Submitted",
+        "Your documents are being reviewed. You will be notified within 24-48 hours."
+      );
     } catch (err: any) {
-      Alert.alert("Error", err.message || "Failed to submit KYC. Please try again.");
+      const code = err.code;
+      if (code === "BANNED_IDENTITY") {
+        Alert.alert("Verification Failed", "This identity has been banned from TrustGate.");
+      } else if (code === "NIN_IN_USE") {
+        setNinError("This NIN is already linked to another account");
+      } else if (code === "BVN_IN_USE") {
+        setBvnError("This BVN is already linked to another account");
+      } else {
+        Alert.alert("Error", err.message || "Failed to submit KYC.");
+      }
     } finally {
       setLoading(false);
     }
@@ -129,7 +102,7 @@ export default function KYCScreen() {
             </View>
             <Text style={[styles.statusDesc, { color: c.mutedForeground }]}>
               {profile?.kycStatus === "verified" && "Your identity has been verified. You now have full access to all TrustGate features."}
-              {profile?.kycStatus === "pending" && "Your documents are being reviewed by our team. This usually takes 24-48 hours."}
+              {profile?.kycStatus === "pending" && "Your documents are being reviewed. This usually takes 24-48 hours."}
               {profile?.kycStatus === "rejected" && "Your KYC was rejected. Please resubmit with accurate information."}
               {profile?.kycStatus === "none" && "Verify your identity to unlock all features and build trust with other dealers."}
             </Text>
@@ -140,7 +113,7 @@ export default function KYCScreen() {
               <View style={[styles.infoBox, { backgroundColor: "#dbeafe", borderColor: "#93c5fd" }]}>
                 <Feather name="info" size={18} color="#1e40af" />
                 <Text style={[styles.infoText, { color: "#1e3a8a" }]}>
-                  Your NIN and BVN are encrypted and stored securely. They are used only to verify your identity and prevent duplicate accounts. We comply with NDPR data protection standards.
+                  Your NIN and BVN are encrypted and stored securely. They are used only to verify your identity and prevent duplicate accounts.
                 </Text>
               </View>
 
@@ -201,7 +174,7 @@ export default function KYCScreen() {
               <Feather name="check-circle" size={40} color="#16a34a" />
               <Text style={[styles.pendingTitle, { color: "#14532d" }]}>Identity Verified</Text>
               <Text style={[styles.pendingBody, { color: "#15803d" }]}>
-                Your identity has been successfully verified. You now have a verified badge on your profile and full access to all platform features.
+                Your identity has been successfully verified. You have a verified badge and full access to all platform features.
               </Text>
             </View>
           )}

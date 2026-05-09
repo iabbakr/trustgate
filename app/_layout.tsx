@@ -26,6 +26,25 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 
 const queryClient = new QueryClient();
 
+// ── All non-tab root routes that are valid authenticated destinations ──────────
+const OTHER_ROUTES = [
+  "seller",
+  "group",
+  "conversation",
+  "transactions",
+  "assign-phone",   // ← was missing — caused the exit-on-navigate bug
+  "referrals",
+  "search-dealers",
+  "admin",
+  "kyc",
+  "report-device",
+  "followers",
+  "ratings",
+  "trust-score",
+  "help",
+  "notifications",
+];
+
 function AuthGate() {
   const { user, isLoading, pinSetup } = useAuthStore();
   const router = useRouter();
@@ -40,7 +59,7 @@ function AuthGate() {
         const inTabs = seg0 === "(tabs)";
         const inAuth = seg0 === "auth";
         const inOnboarding = seg0 === "onboarding";
-        const inOther = ["seller", "group", "conversation", "transactions", "referrals", "search-dealers", "admin", "kyc", "report-device"].includes(seg0);
+        const inOther = OTHER_ROUTES.includes(seg0);
 
         if (onboarded !== "done") {
           if (!inOnboarding) router.replace("/onboarding");
@@ -70,13 +89,11 @@ function AuthInitializer({ children }: { children: React.ReactNode }) {
     const unsub = onAuthStateChanged(auth, async (user) => {
       try {
         if (user) {
-        const profile = await getUserProfile(user.uid);
-        
-        // Check if PIN exists in SecureStore
-        if (Platform.OS !== 'web') {
-          const storedPin = await SecureStore.getItemAsync("trustgate_pin");
-          useAuthStore.getState().setPinSetup(!!storedPin);
-        }
+          const profile = await getUserProfile(user.uid);
+          if (Platform.OS !== "web") {
+            const storedPin = await SecureStore.getItemAsync("trustgate_pin");
+            useAuthStore.getState().setPinSetup(!!storedPin);
+          }
           setUser(user);
           setProfile(profile);
         } else {
@@ -97,16 +114,9 @@ function AuthInitializer({ children }: { children: React.ReactNode }) {
 }
 
 export default function RootLayout() {
-  useFonts({
-    Inter_400Regular,
-    Inter_500Medium,
-    Inter_600SemiBold,
-    Inter_700Bold,
-  });
+  useFonts({ Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold });
 
-  useEffect(() => {
-    SplashScreen.hideAsync().catch(() => {});
-  }, []);
+  useEffect(() => { SplashScreen.hideAsync().catch(() => {}); }, []);
 
   return (
     <SafeAreaProvider>
@@ -121,6 +131,7 @@ export default function RootLayout() {
                   <Stack.Screen name="auth/login" />
                   <Stack.Screen name="auth/register" />
                   <Stack.Screen name="auth/verify-pending" />
+                  <Stack.Screen name="auth/otp-verify" />
                   <Stack.Screen name="auth/pin-setup" />
                   <Stack.Screen name="(tabs)" />
                   <Stack.Screen name="kyc" options={{ presentation: "modal" }} />
@@ -128,9 +139,18 @@ export default function RootLayout() {
                   <Stack.Screen name="group/[id]" />
                   <Stack.Screen name="conversation/[id]" />
                   <Stack.Screen name="transactions" />
+                  {/* ✅ assign-phone registered at root — fix for exit-on-navigate */}
+                  <Stack.Screen name="assign-phone" />
                   <Stack.Screen name="report-device" />
+                  <Stack.Screen name="followers" />
+                  <Stack.Screen name="ratings" />
+                  <Stack.Screen name="trust-score" />
+                  <Stack.Screen name="help" />
+                  <Stack.Screen name="notifications" />
                   <Stack.Screen name="admin/users" />
                   <Stack.Screen name="admin/groups" />
+                  <Stack.Screen name="admin/flagged" />
+                  <Stack.Screen name="admin/devices" />
                   <Stack.Screen name="referrals" />
                   <Stack.Screen name="search-dealers" />
                 </Stack>

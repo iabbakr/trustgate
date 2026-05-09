@@ -1,26 +1,21 @@
 /**
- * api.ts — TrustGate API client
- *
- * All backend calls flow through here. Firebase Auth provides the token;
- * this client attaches it to every request automatically.
- *
- * Usage:
- *   import api from "@/lib/api";
- *   const profile = await api.auth.me();
- *   const device  = await api.devices.check({ imei: "123456789012345" });
+ * lib/api.ts — TrustGate unified API client
  */
 
 import { auth } from "@/lib/firebase";
 
-const BASE_URL = process.env.EXPO_PUBLIC_API_URL + "/api/v1";
+const BASE_URL =
+  (process.env.EXPO_PUBLIC_API_BASE_URL || "http://localhost:5001") + "/api/v1";
 
-// ── Core fetch wrapper ────────────────────────────────────────────────────────
-
-async function getToken(): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) throw new Error("Not authenticated");
-  // Firebase auto-refreshes expired tokens
-  return user.getIdToken();
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
 }
 
 interface RequestOptions {
@@ -30,20 +25,15 @@ interface RequestOptions {
   skipAuth?: boolean;
 }
 
-class ApiError extends Error {
-  status: number;
-  code?: string;
-  constructor(message: string, status: number, code?: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
+async function getToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new ApiError("Not authenticated", 401);
+  return user.getIdToken();
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = "GET", body, params, skipAuth = false } = options;
 
-  // Build URL with query params
   let url = `${BASE_URL}${path}`;
   if (params) {
     const filtered = Object.fromEntries(
@@ -53,7 +43,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     if (qs) url += `?${qs}`;
   }
 
-  // Build headers
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -84,25 +73,18 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   return data as T;
 }
 
-// ── Upload helper (multipart) ─────────────────────────────────────────────────
-
 async function uploadFile(
   path: string,
   fileUri: string,
-  fieldName: string = "image",
+  fieldName = "image",
   extraFields?: Record<string, string>
 ): Promise<{ url: string }> {
   const token = await getToken();
-
   const uriParts = fileUri.split(".");
   const fileType = uriParts[uriParts.length - 1];
 
   const formData = new FormData();
-  formData.append(fieldName, {
-    uri: fileUri,
-    name: `upload.${fileType}`,
-    type: `image/${fileType}`,
-  } as any);
+  formData.append(fieldName, { uri: fileUri, name: `upload.${fileType}`, type: `image/${fileType}` } as any);
 
   if (extraFields) {
     Object.entries(extraFields).forEach(([k, v]) => formData.append(k, v));
@@ -119,237 +101,405 @@ async function uploadFile(
   return data.data;
 }
 
-// ── API namespaces ────────────────────────────────────────────────────────────
+export async function checkBackendHealth(): Promise<{
+  healthy: boolean;
+  status?: string;
+  uptime?: number;
+  version?: string;
+  env?: string;
+  services?: { firebase: string; redis: string };
+}> {
+  try {
+    const baseUrl = process.env.EXPO_PUBLIC_API_BASE_URL || "http://localhost:5000";
+    const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(8000) });
+    const data = await res.json();
+    return {
+      healthy: res.ok && data.status !== "degraded",
+      status: data.status,
+      uptime: data.uptime,
+      version: data.version,
+      env: data.env,
+      services: data.services,
+    };
+  } catch {
+    return { healthy: false };
+  }
+}
+
+// ── Domain types ──────────────────────────────────────────────────────────────
+
+export interface UserProfile {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  phoneNumber: string | null;
+  photoURL: string | null;
+  role: "user" | "admin";
+  status: "pending" | "active" | "suspended" | "banned";
+  emailVerified: boolean;
+  kycStatus: "none" | "pending" | "verified" | "rejected";
+  trustScore: number;
+  rating: number;
+  ratingCount: number;
+  badRatingCount: number;
+  isFlagged: boolean;
+  shopName: string | null;
+  shopNumber: string | null;
+  state: string | null;
+  city: string | null;
+  area: string | null;
+  nin: string | null;
+  bvn: string | null;
+  referralCode: string;
+  referredBy: string | null;
+  followerCount: number;
+  followingCount: number;
+  createdAt: number;
+}
+
+export interface DeviceRecord {
+  id: string;
+  imei?: string;
+  serialNumber?: string;
+  brand: string;
+  model: string;
+  color?: string;
+  status: "clean" | "stolen" | "flagged";
+  reportedBy: string;
+  reporterName: string;
+  reportedAt: number;
+  description: string;
+}
+
+export interface TransactionRecord {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  ownerShop: string;
+  ownerPhone?: string;
+  collectorId: string;
+  collectorName: string;
+  collectorShop: string;
+  collectorPhone?: string;
+  deviceImei: string;
+  deviceModel: string;
+  deviceBrand: string;
+  assignedPrice: number;
+  status: "assigned" | "returned" | "paid" | "theft";
+  assignedAt: number;
+  resolvedAt?: number;
+  notes?: string;
+  agreementAccepted: boolean;
+}
+
+// ── FIX 1: thumbnailUrl added to ChatMessage ──────────────────────────────────
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text?: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  fileUrl?: string;
+  fileType?: "image" | "video" | "file";
+  fileName?: string;
+  mimeType?: string;
+  thumbnailUrl?: string;   // ✅ was missing — caused ts(2339)
+  createdAt: number;
+}
+
+export interface Conversation {
+  id: string;
+  participants: string[];
+  participantNames: Record<string, string>;
+  lastMessage: string;
+  lastMessageAt: number;
+  isRequest: boolean;
+  requestBy?: string;
+  requestAccepted?: boolean;
+  unread: Record<string, number>;
+}
+
+export interface Group {
+  id: string;
+  name: string;
+  description: string;
+  scope: "all" | "state" | "city" | "area";
+  targetState?: string;
+  targetCity?: string;
+  targetArea?: string;
+  memberCount: number;
+  members: string[];
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface GroupPost {
+  id: string;
+  groupId: string;
+  authorId: string;
+  authorName: string;
+  authorShop: string;
+  text: string;
+  imageUrl?: string;
+  createdAt: number;
+  likes: string[];
+}
+
+export interface Notification {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  read: boolean;
+  createdAt: number;
+  data?: Record<string, any>;
+}
+
+export interface UploadResult {
+  url: string;
+  type?: "image" | "video" | "file";
+  name?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  duration?: number;
+  thumbnailUrl?: string;
+  size?: number;
+}
+
+async function uploadMedia(path: string, fileUri: string, fieldName: string): Promise<UploadResult> {
+  const token = await getToken();
+  const uriParts = fileUri.split(".");
+  const ext = uriParts[uriParts.length - 1].toLowerCase();
+
+  const mimeMap: Record<string, string> = {
+    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png",
+    gif: "image/gif", mp4: "video/mp4", mov: "video/quicktime",
+    pdf: "application/pdf",
+  };
+  const mime = mimeMap[ext] || "application/octet-stream";
+
+  const formData = new FormData();
+  formData.append(fieldName, { uri: fileUri, name: `upload.${ext}`, type: mime } as any);
+
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: formData,
+  });
+
+  const data = await res.json();
+  if (!res.ok) throw new ApiError(data?.error || "Upload failed", res.status);
+  return data.data;
+}
+
+// ── API object ────────────────────────────────────────────────────────────────
 
 const api = {
-  // ── Auth ───────────────────────────────────────────────────────────────────
   auth: {
-    /** Call after Firebase registerWithEmail to create Firestore profile */
     register: (data: {
-      email: string;
-      displayName: string;
-      phoneNumber: string;
-      state: string;
-      city: string;
-      area: string;
-      shopName: string;
-      shopNumber?: string;
-      referredBy?: string;
-    }) => request("/auth/register", { method: "POST", body: data }),
+      email: string; displayName: string; phoneNumber: string;
+      state: string; city: string; area: string;
+      shopName: string; shopNumber?: string; referredBy?: string;
+    }) => request<{ success: boolean; data: UserProfile }>("/auth/register", { method: "POST", body: data }),
 
-    /** Get the current user's full profile */
-    me: () => request<{ success: boolean; data: any }>("/auth/me"),
+    me: () => request<{ success: boolean; data: UserProfile }>("/auth/me"),
 
-    /** Validate a referral code before registration */
+    // ── FIX 2: referrer typed as Partial<UserProfile> | null — use ?? null at call sites ──
     validateReferral: (code: string) =>
-      request<{ success: boolean; valid: boolean; referrer?: any }>(`/auth/referral/${code}`, {
-        skipAuth: true,
-      }),
+      request<{ success: boolean; valid: boolean; referrer?: Partial<UserProfile> | null }>(
+        `/auth/referral/${code}`,
+        { skipAuth: true }
+      ),
   },
 
-  // ── Users ──────────────────────────────────────────────────────────────────
   users: {
-    /** Get any user's public profile */
     getProfile: (uid: string) =>
-      request<{ success: boolean; data: any }>(`/users/${uid}`),
+      request<{ success: boolean; data: UserProfile }>(`/users/${uid}`),
 
-    /** Update own profile */
     updateProfile: (data: Partial<{
-      displayName: string;
-      phoneNumber: string;
-      shopName: string;
-      shopNumber: string;
-      state: string;
-      city: string;
-      area: string;
-    }>) => request("/users", { method: "PATCH", body: data }),
+      displayName: string; phoneNumber: string; shopName: string;
+      shopNumber: string; state: string; city: string; area: string;
+    }>) => request<{ success: boolean; data: UserProfile }>("/users", { method: "PATCH", body: data }),
 
-    /** Search users by name, shop, or area */
     search: (q: string) =>
-      request<{ success: boolean; data: any[] }>(`/users/search`, { params: { q } }),
+      request<{ success: boolean; data: UserProfile[] }>("/users/search", { params: { q } }),
 
-    /** Get dealers in the same area */
     nearby: () =>
-      request<{ success: boolean; data: any[] }>("/users/nearby"),
+      request<{ success: boolean; data: UserProfile[] }>("/users/nearby"),
 
-    /** Rate a user after a transaction */
-    submitRating: (data: {
-      ratedId: string;
-      score: number;
-      transactionId: string;
-      comment?: string;
-    }) => request("/users/rate", { method: "POST", body: data }),
+    submitRating: (data: { ratedId: string; score: number; transactionId: string; comment?: string }) =>
+      request<{ success: boolean; data: any }>("/users/rate", { method: "POST", body: data }),
   },
 
-  // ── KYC ────────────────────────────────────────────────────────────────────
   kyc: {
     getStatus: () =>
-      request<{ success: boolean; data: { kycStatus: string; nin: string | null; bvn: string | null } }>(
-        "/kyc/status"
-      ),
+      request<{ success: boolean; data: { kycStatus: string; nin: string | null; bvn: string | null } }>("/kyc/status"),
 
     submit: (data: { nin: string; bvn: string }) =>
-      request("/kyc/submit", { method: "POST", body: data }),
+      request<{ success: boolean; message: string }>("/kyc/submit", { method: "POST", body: data }),
 
     uploadDocument: (fileUri: string, type: "nin" | "bvn" | "id") =>
       uploadFile(`/kyc/document?type=${type}`, fileUri, "document"),
   },
 
-  // ── Devices ────────────────────────────────────────────────────────────────
   devices: {
-    /** Check if a device is clean, stolen, or flagged */
     check: (params: { imei?: string; serialNumber?: string }) =>
-      request<{ success: boolean; data: any; status: string }>("/devices/check", { params }),
+      request<{ success: boolean; data: DeviceRecord | null; status: string }>("/devices/check", { params }),
 
-    /** Report a stolen device */
     report: (data: {
-      imei?: string;
-      serialNumber?: string;
-      brand: string;
-      model: string;
-      color?: string;
-      description: string;
-    }) => request("/devices/report", { method: "POST", body: data }),
+      imei?: string; serialNumber?: string; brand: string;
+      model: string; color?: string; description: string;
+    }) => request<{ success: boolean; data: DeviceRecord }>("/devices/report", { method: "POST", body: data }),
   },
 
-  // ── Transactions ───────────────────────────────────────────────────────────
   transactions: {
-    /** Assign a device to a collector */
     create: (data: {
-      collectorId: string;
-      deviceImei: string;
-      deviceModel: string;
-      deviceBrand: string;
-      assignedPrice: number;
-      notes?: string;
-      agreementAccepted: true;
-    }) => request("/transactions", { method: "POST", body: data }),
+      collectorId: string; deviceImei: string; deviceModel: string;
+      deviceBrand: string; assignedPrice: number; notes?: string; agreementAccepted: true;
+    }) => request<{ success: boolean; data: TransactionRecord }>("/transactions", { method: "POST", body: data }),
 
-    /** Get transactions where you are the collector */
-    mine: () =>
-      request<{ success: boolean; data: any[] }>("/transactions/mine"),
+    mine: () => request<{ success: boolean; data: TransactionRecord[] }>("/transactions/mine"),
+    shop: () => request<{ success: boolean; data: TransactionRecord[] }>("/transactions/shop"),
 
-    /** Get transactions where you are the device owner */
-    shop: () =>
-      request<{ success: boolean; data: any[] }>("/transactions/shop"),
-
-    /** Update transaction status (owner only) */
     updateStatus: (id: string, status: "returned" | "paid" | "theft") =>
-      request(`/transactions/${id}`, { method: "PATCH", body: { status } }),
+      request<{ success: boolean; data: TransactionRecord }>(`/transactions/${id}`, { method: "PATCH", body: { status } }),
   },
 
-  // ── Groups ─────────────────────────────────────────────────────────────────
   groups: {
-    list: () =>
-      request<{ success: boolean; data: any[] }>("/groups"),
+    list: () => request<{ success: boolean; data: Group[] }>("/groups"),
+
+    create: (data: {
+      name: string; description: string;
+      scope: "all" | "state" | "city" | "area";
+      targetState?: string; targetCity?: string; targetArea?: string;
+    }) => request<{ success: boolean; data: Group }>("/groups", { method: "POST", body: data }),
 
     join: (groupId: string) =>
-      request(`/groups/${groupId}/join`, { method: "POST" }),
+      request<{ success: boolean; data: Group }>(`/groups/${groupId}/join`, { method: "POST" }),
 
     leave: (groupId: string) =>
-      request(`/groups/${groupId}/leave`, { method: "DELETE" }),
+      request<{ success: boolean }>(`/groups/${groupId}/leave`, { method: "DELETE" }),
+
+    delete: (groupId: string) =>
+      request<{ success: boolean }>(`/groups/${groupId}`, { method: "DELETE" }),
 
     getPosts: (groupId: string, page = 1) =>
-      request<{ success: boolean; data: any[] }>(`/groups/${groupId}/posts`, {
-        params: { page },
-      }),
+      request<{ success: boolean; data: GroupPost[] }>(`/groups/${groupId}/posts`, { params: { page } }),
 
     createPost: (groupId: string, data: { text: string; imageUrl?: string }) =>
-      request(`/groups/${groupId}/posts`, { method: "POST", body: data }),
+      request<{ success: boolean; data: GroupPost }>(`/groups/${groupId}/posts`, { method: "POST", body: data }),
 
     likePost: (groupId: string, postId: string, liked: boolean) =>
-      request(`/groups/${groupId}/posts/${postId}/like`, {
-        method: "POST",
-        body: { liked },
-      }),
+      request<{ success: boolean }>(`/groups/${groupId}/posts/${postId}/like`, { method: "POST", body: { liked } }),
 
     deletePost: (groupId: string, postId: string) =>
-      request(`/groups/${groupId}/posts/${postId}`, { method: "DELETE" }),
+      request<{ success: boolean }>(`/groups/${groupId}/posts/${postId}`, { method: "DELETE" }),
   },
 
-  // ── Chat ───────────────────────────────────────────────────────────────────
   chat: {
     getOrCreateConversation: (uid2: string, name2: string) =>
-      request("/chat/conversations", { method: "POST", body: { uid2, name2 } }),
+      request<{ success: boolean; data: Conversation }>("/chat/conversations", { method: "POST", body: { uid2, name2 } }),
 
     getConversations: () =>
-      request<{ success: boolean; data: any[] }>("/chat/conversations"),
+      request<{ success: boolean; data: Conversation[] }>("/chat/conversations"),
 
     getMessages: (convId: string) =>
-      request<{ success: boolean; data: any[] }>(`/chat/conversations/${convId}/messages`),
+      request<{ success: boolean; data: ChatMessage[] }>(`/chat/conversations/${convId}/messages`),
 
-    sendMessage: (convId: string, data: { text?: string; imageUrl?: string }) =>
-      request(`/chat/conversations/${convId}/messages`, { method: "POST", body: data }),
+    sendMessage: (
+      convId: string,
+      data: {
+        text?: string; imageUrl?: string; videoUrl?: string; fileUrl?: string;
+        fileType?: "image" | "video" | "file"; fileName?: string; mimeType?: string;
+      }
+    ) => request<{ success: boolean; data: ChatMessage }>(`/chat/conversations/${convId}/messages`, { method: "POST", body: data }),
 
     acceptRequest: (convId: string) =>
-      request(`/chat/conversations/${convId}/accept`, { method: "PATCH" }),
+      request<{ success: boolean }>(`/chat/conversations/${convId}/accept`, { method: "PATCH" }),
   },
 
-  // ── Social ─────────────────────────────────────────────────────────────────
   social: {
-    follow: (uid: string) =>
-      request(`/social/follow/${uid}`, { method: "POST" }),
-
-    unfollow: (uid: string) =>
-      request(`/social/follow/${uid}`, { method: "DELETE" }),
+    follow: (uid: string) => request<{ success: boolean }>(`/social/follow/${uid}`, { method: "POST" }),
+    unfollow: (uid: string) => request<{ success: boolean }>(`/social/follow/${uid}`, { method: "DELETE" }),
 
     followingStatus: (uid: string) =>
-      request<{ success: boolean; data: { isFollowing: boolean; isMutual: boolean } }>(
-        `/social/following-status/${uid}`
-      ),
+      request<{ success: boolean; data: { isFollowing: boolean; isMutual: boolean } }>(`/social/following-status/${uid}`),
 
     getFollowers: (uid: string) =>
-      request<{ success: boolean; data: any[] }>(`/social/${uid}/followers`),
+      request<{ success: boolean; data: UserProfile[] }>(`/social/${uid}/followers`),
 
     getFollowing: (uid: string) =>
-      request<{ success: boolean; data: any[] }>(`/social/${uid}/following`),
+      request<{ success: boolean; data: UserProfile[] }>(`/social/${uid}/following`),
   },
 
-  // ── Upload ─────────────────────────────────────────────────────────────────
   upload: {
-    avatar: (fileUri: string) => uploadFile("/upload/avatar", fileUri, "avatar"),
+    avatar: (fileUri: string): Promise<{ url: string }> =>
+      uploadFile("/upload/avatar", fileUri, "avatar"),
 
-    postImage: (fileUri: string, groupId?: string) =>
-      uploadFile(
-        `/upload/post-image${groupId ? `?groupId=${groupId}` : ""}`,
-        fileUri,
-        "image"
-      ),
+    postImage: (fileUri: string, groupId?: string): Promise<{ url: string }> =>
+      uploadFile(`/upload/post-image${groupId ? `?groupId=${groupId}` : ""}`, fileUri, "image"),
+
+    chatImage: (fileUri: string): Promise<UploadResult> =>
+      uploadMedia("/upload/chat-image", fileUri, "image"),
+
+    chatVideo: (fileUri: string): Promise<UploadResult> =>
+      uploadMedia("/upload/chat-video", fileUri, "video"),
+
+    chatFile: (fileUri: string, fileName?: string): Promise<UploadResult> =>
+      uploadMedia(`/upload/chat-file${fileName ? `?name=${encodeURIComponent(fileName)}` : ""}`, fileUri, "document"),
   },
 
-  // ── Payments ───────────────────────────────────────────────────────────────
   payments: {
-    getPlans: () =>
-      request<{ success: boolean; data: any[] }>("/payments/plans"),
+    getPlans: () => request<{ success: boolean; data: any[] }>("/payments/plans"),
 
     initialize: (planCode: string, callbackUrl?: string) =>
       request<{ success: boolean; data: { authorization_url: string; reference: string } }>(
-        "/payments/initialize",
-        { method: "POST", body: { planCode, callbackUrl } }
+        "/payments/initialize", { method: "POST", body: { planCode, callbackUrl } }
       ),
 
     verify: (reference: string) =>
-      request(`/payments/verify/${reference}`),
+      request<{ success: boolean; data: any }>(`/payments/verify/${reference}`),
   },
 
-  // ── Notifications ──────────────────────────────────────────────────────────
   notifications: {
-    list: () =>
-      request<{ success: boolean; data: any[] }>("/notifications"),
+    list: () => request<{ success: boolean; data: Notification[] }>("/notifications"),
 
     markRead: (id: string) =>
-      request(`/notifications/${id}/read`, { method: "PATCH" }),
+      request<{ success: boolean }>(`/notifications/${id}/read`, { method: "PATCH" }),
 
     markAllRead: () =>
-      request("/notifications/read-all", { method: "PATCH" }),
+      request<{ success: boolean; updated: number }>("/notifications/read-all", { method: "PATCH" }),
 
     registerPushToken: (token: string, platform: "ios" | "android") =>
-      request("/notifications/push-token", {
-        method: "POST",
-        body: { token, platform },
-      }),
+      request<{ success: boolean }>("/notifications/push-token", { method: "POST", body: { token, platform } }),
+  },
+
+  otp: {
+    send: () => request<{ success: boolean; message: string }>("/otp/send", { method: "POST" }),
+    verify: (code: string) =>
+      request<{ success: boolean; message: string }>("/otp/verify", { method: "POST", body: { code } }),
+    resend: () => request<{ success: boolean; message: string }>("/otp/resend", { method: "POST" }),
+  },
+
+  admin: {
+    getStats: () => request<{ success: boolean; data: any }>("/admin/stats"),
+    getPendingUsers: () => request<{ success: boolean; data: UserProfile[] }>("/admin/users/pending"),
+    getFlaggedUsers: () => request<{ success: boolean; data: UserProfile[] }>("/admin/users/flagged"),
+    getBannedUsers: () => request<{ success: boolean; data: UserProfile[] }>("/admin/users/banned"),
+    approveUser: (uid: string) => request<{ success: boolean }>(`/admin/users/${uid}/approve`, { method: "POST" }),
+    banUser: (uid: string, reason?: string) =>
+      request<{ success: boolean }>(`/admin/users/${uid}/ban`, { method: "POST", body: { reason } }),
+    pardonUser: (uid: string) => request<{ success: boolean }>(`/admin/users/${uid}/pardon`, { method: "POST" }),
+    suspendUser: (uid: string) => request<{ success: boolean }>(`/admin/users/${uid}/suspend`, { method: "POST" }),
+    getPendingKyc: () => request<{ success: boolean; data: any[] }>("/admin/kyc/pending"),
+    approveKyc: (uid: string) => request<{ success: boolean }>(`/admin/kyc/${uid}/approve`, { method: "POST" }),
+    rejectKyc: (uid: string, reason?: string) =>
+      request<{ success: boolean }>(`/admin/kyc/${uid}/reject`, { method: "POST", body: { reason } }),
+    getAllDevices: () => request<{ success: boolean; data: DeviceRecord[] }>("/admin/devices"),
+    deleteDevice: (id: string) => request<{ success: boolean }>(`/admin/devices/${id}`, { method: "DELETE" }),
   },
 };
 
-export { ApiError };
 export default api;
